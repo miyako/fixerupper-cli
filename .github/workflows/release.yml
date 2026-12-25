@@ -219,9 +219,14 @@ jobs:
             status=$?
             [ "$status" -eq 2 ] || exit "$status"
           fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release already exists" >&2
+            exit 1
+          fi
           gh release create "$RELEASE_TAG" dist/release/* --draft --target "$GITHUB_SHA" --title "fixerupper $RELEASE_TAG" --generate-notes
-          test "$(git ls-remote origin "refs/tags/$RELEASE_TAG" | cut -f1)" = "$GITHUB_SHA"
+          test "$(gh release view "$RELEASE_TAG" --json targetCommitish --jq .targetCommitish)" = "$GITHUB_SHA"
           gh release download "$RELEASE_TAG" --dir dist/downloaded
           diff -qr dist/release dist/downloaded
           (cd dist/downloaded && sha256sum -c SHA256SUMS)
           gh release edit "$RELEASE_TAG" --draft=false
+          test "$(git ls-remote origin "refs/tags/$RELEASE_TAG" | cut -f1)" = "$GITHUB_SHA"
