@@ -176,14 +176,16 @@ jobs:
           umask 077
           certificate="$RUNNER_TEMP/fixerupper-signing.p12"
           keychain="$RUNNER_TEMP/fixerupper-release.keychain-db"
+          keychains_snapshot="$RUNNER_TEMP/fixerupper-keychains.txt"
           trap 'rm -f "$certificate"' EXIT
+          security list-keychains -d user > "$keychains_snapshot"
           printf '%s' "$APPLE_DEVELOPER_ID_CERTIFICATE" | base64 --decode > "$certificate"
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
           security set-keychain-settings -lut 21600 "$keychain"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
           security import "$certificate" -k "$keychain" -P "$APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$keychain" >/dev/null
-          security list-keychains -d user -s "$keychain"
+          security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
           identity="$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application:/{print $2}')"
           [[ "$identity" =~ ^[A-Fa-f0-9]{40}$ ]]
           codesign --force --sign "$identity" --options runtime --timestamp dist/work/fixerupper
@@ -209,6 +211,14 @@ jobs:
       - name: Remove signing keychain
         if: always()
         run: |
+          if [ -f "$RUNNER_TEMP/fixerupper-keychains.txt" ]; then
+            python3 - "$RUNNER_TEMP/fixerupper-keychains.txt" <<'PY'
+          import shlex, subprocess, sys
+          keychains = [shlex.split(line)[0] for line in open(sys.argv[1]) if line.strip()]
+          subprocess.run(["security", "list-keychains", "-d", "user", "-s", *keychains], check=True)
+          PY
+            rm -f "$RUNNER_TEMP/fixerupper-keychains.txt"
+          fi
           if [ -f "$RUNNER_TEMP/fixerupper-release.keychain-db" ]; then security delete-keychain "$RUNNER_TEMP/fixerupper-release.keychain-db"; fi
           rm -f "$RUNNER_TEMP/fixerupper-signing.p12"
 
