@@ -20,6 +20,29 @@ jobs:
       - run: rustup toolchain install 1.91.0 --profile minimal
       - run: cargo +1.91.0 test --locked --all-targets
       - run: cargo +1.91.0 build --locked --release
+      - name: Test Windows signing evidence hash verification
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $original = Join-Path $env:RUNNER_TEMP 'signing-hash-original'
+          $signed = Join-Path $env:RUNNER_TEMP 'signing-hash-signed'
+          [IO.File]::WriteAllText($original, 'original')
+          [IO.File]::WriteAllText($signed, 'signed')
+          $originalHash = (Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash
+          $signedHash = (Get-FileHash -LiteralPath $signed -Algorithm SHA256).Hash
+          ./scripts/verify_windows_hashes.ps1 -Original $original -Signed $signed -OriginalSha256 ($originalHash.ToLowerInvariant()) -SignedSha256 ($signedHash.ToLowerInvariant())
+          foreach ($case in @('original', 'signed')) {
+            $badOriginal = if ($case -eq 'original') { '0' * 64 } else { $originalHash }
+            $badSigned = if ($case -eq 'signed') { '0' * 64 } else { $signedHash }
+            $rejected = $false
+            try {
+              ./scripts/verify_windows_hashes.ps1 -Original $original -Signed $signed -OriginalSha256 $badOriginal -SignedSha256 $badSigned
+            } catch {
+              $rejected = $true
+            }
+            if (-not $rejected) { throw "Incorrect $case hash was accepted" }
+          }
       - name: Smoke test standalone executable
         shell: bash
         run: |
