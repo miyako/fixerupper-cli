@@ -20,6 +20,11 @@ jobs:
       - run: rustup toolchain install 1.91.0 --profile minimal
       - run: cargo +1.91.0 test --locked --all-targets
       - run: cargo +1.91.0 build --locked --release
+      - name: Build and verify universal macOS executable
+        if: matrix.os == 'macos-15'
+        run: |
+          rustup target add --toolchain 1.91.0 aarch64-apple-darwin x86_64-apple-darwin
+          bash scripts/build_universal_macos.sh
       - name: Test Windows signing evidence hash verification
         if: runner.os == 'Windows'
         shell: pwsh
