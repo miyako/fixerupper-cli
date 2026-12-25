@@ -1,0 +1,31 @@
+name: Tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, macos-15-intel, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - run: rustup toolchain install 1.91.0 --profile minimal
+      - run: cargo +1.91.0 test --locked --all-targets
+      - run: cargo +1.91.0 build --locked --release
+      - name: Smoke test standalone executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe=target/release/fixerupper
+          if [ "$RUNNER_OS" = Windows ]; then exe=target/release/fixerupper.exe; fi
+          "$exe" --version
+          "$exe" enable-button --help
+          "$exe" scrollable-area --help
