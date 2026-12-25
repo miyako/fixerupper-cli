@@ -67,9 +67,19 @@ jobs:
       - name: Verify signed executable
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $binary = "$env:RUNNER_TEMP/windows-signed/signed/fixerupper.exe"
+          $original = "$env:RUNNER_TEMP/windows-signed/original/fixerupper.exe"
+          $evidence = Get-Content -Raw "$env:RUNNER_TEMP/windows-signed/evidence.json" | ConvertFrom-Json
+          if ($evidence.files.Count -ne 1) { throw 'Expected evidence for exactly one approved executable' }
+          $file = $evidence.files[0]
+          if ($file.path -cne 'fixerupper.exe') { throw "Unexpected signed file: $($file.path)" }
+          if ((Get-FileHash $original -Algorithm SHA256).Hash -cne $file.original_sha256) { throw 'Preserved unsigned executable hash does not match signing evidence' }
+          if ((Get-FileHash $binary -Algorithm SHA256).Hash -cne $file.signed_sha256) { throw 'Signed executable hash does not match signing evidence' }
+          if ($file.signature.valid -ne $true -or $file.signature.timestamped -ne $true) { throw 'Signing evidence does not confirm a valid timestamped signature' }
           $signature = Get-AuthenticodeSignature $binary
           if ($signature.Status -ne 'Valid') { throw "Invalid Authenticode signature: $($signature.Status)" }
+          if ($signature.SignerCertificate.Subject -cne $file.signature.subject) { throw 'Authenticode signer does not match signing evidence' }
           & $binary --version
           if ($LASTEXITCODE -ne 0) { throw 'Signed executable failed' }
           python scripts/package_release.py --binary $binary --target x86_64-pc-windows-msvc --output dist/release
