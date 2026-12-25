@@ -50,6 +50,7 @@ jobs:
 
   windows-sign:
     needs: windows-unsigned
+    if: ${{ always() && needs.windows-unsigned.result == 'success' }}
     permissions:
       contents: read
       actions: read
@@ -61,6 +62,7 @@ jobs:
 
   windows-package:
     needs: windows-sign
+    if: ${{ always() && needs.windows-sign.result == 'success' }}
     runs-on: windows-2022
     permissions:
       contents: read
@@ -212,6 +214,7 @@ jobs:
 
   publish:
     needs: [macos, windows-package, linux]
+    if: ${{ always() && needs.macos.result == 'success' && needs.windows-package.result == 'success' && needs.linux.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
