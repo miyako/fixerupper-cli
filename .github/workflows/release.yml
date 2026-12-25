@@ -74,8 +74,7 @@ jobs:
           if ($evidence.files.Count -ne 1) { throw 'Expected evidence for exactly one approved executable' }
           $file = $evidence.files[0]
           if ($file.path -cne 'fixerupper.exe') { throw "Unexpected signed file: $($file.path)" }
-          if ((Get-FileHash $original -Algorithm SHA256).Hash -cne $file.original_sha256) { throw 'Preserved unsigned executable hash does not match signing evidence' }
-          if ((Get-FileHash $binary -Algorithm SHA256).Hash -cne $file.signed_sha256) { throw 'Signed executable hash does not match signing evidence' }
+          ./scripts/verify_windows_hashes.ps1 -Original $original -Signed $binary -OriginalSha256 $file.original_sha256 -SignedSha256 $file.signed_sha256
           if ($file.signature.valid -ne $true -or $file.signature.timestamped -ne $true) { throw 'Signing evidence does not confirm a valid timestamped signature' }
           $signature = Get-AuthenticodeSignature $binary
           if ($signature.Status -ne 'Valid') { throw "Invalid Authenticode signature: $($signature.Status)" }
@@ -122,12 +121,7 @@ jobs:
           set -euo pipefail
           rustup toolchain install 1.91.0 --profile minimal
           rustup target add --toolchain 1.91.0 aarch64-apple-darwin x86_64-apple-darwin
-          cargo +1.91.0 build --locked --release --target aarch64-apple-darwin
-          cargo +1.91.0 build --locked --release --target x86_64-apple-darwin
-          mkdir -p dist/work
-          lipo -create target/aarch64-apple-darwin/release/fixerupper target/x86_64-apple-darwin/release/fixerupper -output dist/work/fixerupper
-          lipo -verify_arch arm64 x86_64 dist/work/fixerupper
-          dist/work/fixerupper --version
+          bash scripts/build_universal_macos.sh
       - name: Sign universal executable
         env:
           APPLE_DEVELOPER_ID_CERTIFICATE: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE }}
