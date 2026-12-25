@@ -1,0 +1,223 @@
+name: Signed CLI release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fixerupper-release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
+
+  windows-unsigned:
+    needs: test
+    runs-on: windows-2022
+    timeout-minutes: 30
+    outputs:
+      artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+      artifact-digest: ${{ steps.unsigned.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - run: rustup toolchain install 1.91.0 --profile minimal
+      - run: cargo +1.91.0 build --locked --release
+      - run: target/release/fixerupper.exe --version
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        id: unsigned
+        with:
+          name: windows-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/release/fixerupper.exe
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  windows-sign:
+    needs: windows-unsigned
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: miyako/4d-windows-signing/.github/workflows/sign-windows.yml@64b109de5473650452815bffe045dc2006abfaf4
+    with:
+      unsigned-artifact-id: ${{ needs.windows-unsigned.outputs.artifact-id }}
+      unsigned-artifact-digest: ${{ needs.windows-unsigned.outputs.artifact-digest }}
+
+  windows-package:
+    needs: windows-sign
+    runs-on: windows-2022
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - run: rustup toolchain install 1.91.0 --profile minimal
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.windows-sign.outputs.signed-artifact-id }}
+          path: ${{ runner.temp }}/windows-signed
+          merge-multiple: true
+      - name: Verify signed executable
+        shell: pwsh
+        run: |
+          $binary = "$env:RUNNER_TEMP/windows-signed/signed/fixerupper.exe"
+          $signature = Get-AuthenticodeSignature $binary
+          if ($signature.Status -ne 'Valid') { throw "Invalid Authenticode signature: $($signature.Status)" }
+          & $binary --version
+          if ($LASTEXITCODE -ne 0) { throw 'Signed executable failed' }
+          python scripts/package_release.py --binary $binary --target x86_64-pc-windows-msvc --output dist/release
+          if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: release-windows
+          path: dist/release/*.zip
+          if-no-files-found: error
+
+  linux:
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - run: rustup toolchain install 1.91.0 --profile minimal
+      - run: cargo +1.91.0 build --locked --release
+      - run: target/release/fixerupper --version
+      - run: python scripts/package_release.py --binary target/release/fixerupper --target x86_64-unknown-linux-gnu --output dist/release
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: release-linux
+          path: dist/release/*.zip
+          if-no-files-found: error
+
+  macos:
+    needs: test
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Build universal executable
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.91.0 --profile minimal
+          rustup target add --toolchain 1.91.0 aarch64-apple-darwin x86_64-apple-darwin
+          cargo +1.91.0 build --locked --release --target aarch64-apple-darwin
+          cargo +1.91.0 build --locked --release --target x86_64-apple-darwin
+          mkdir -p dist/work
+          lipo -create target/aarch64-apple-darwin/release/fixerupper target/x86_64-apple-darwin/release/fixerupper -output dist/work/fixerupper
+          lipo -verify_arch arm64 x86_64 dist/work/fixerupper
+          dist/work/fixerupper --version
+      - name: Sign universal executable
+        env:
+          APPLE_DEVELOPER_ID_CERTIFICATE: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE }}
+          APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          certificate="$RUNNER_TEMP/fixerupper-signing.p12"
+          keychain="$RUNNER_TEMP/fixerupper-release.keychain-db"
+          trap 'rm -f "$certificate"' EXIT
+          printf '%s' "$APPLE_DEVELOPER_ID_CERTIFICATE" | base64 --decode > "$certificate"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
+          security import "$certificate" -k "$keychain" -P "$APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain"
+          identity="$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application:/{print $2}')"
+          [[ "$identity" =~ ^[A-Fa-f0-9]{40}$ ]]
+          codesign --force --sign "$identity" --options runtime --timestamp dist/work/fixerupper
+          codesign --verify --strict --all-architectures --verbose=2 dist/work/fixerupper
+      - name: Notarize and package
+        env:
+          NOTARYTOOL_APPLE_ID: ${{ secrets.NOTARYTOOL_APPLE_ID }}
+          NOTARYTOOL_TEAM_ID: ${{ secrets.NOTARYTOOL_TEAM_ID }}
+          NOTARYTOOL_PASSWORD: ${{ secrets.NOTARYTOOL_PASSWORD }}
+        run: |
+          set -euo pipefail
+          ditto -c -k --keepParent dist/work/fixerupper dist/work/notary-submission.zip
+          xcrun notarytool submit dist/work/notary-submission.zip --apple-id "$NOTARYTOOL_APPLE_ID" --team-id "$NOTARYTOOL_TEAM_ID" --password "$NOTARYTOOL_PASSWORD" --wait --timeout 20m --output-format json > dist/work/notary-receipt.json
+          python -c 'import json; r=json.load(open("dist/work/notary-receipt.json")); assert r["status"] == "Accepted", r'
+          python scripts/package_release.py --binary dist/work/fixerupper --target universal-apple-darwin --output dist/release
+          python -c 'import glob,zipfile; z=zipfile.ZipFile(glob.glob("dist/release/*.zip")[0]); open("dist/work/extracted","wb").write(z.read("bin/fixerupper"))'
+          codesign --verify --strict --all-architectures --verbose=2 dist/work/extracted
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: release-macos
+          path: dist/release/*.zip
+          if-no-files-found: error
+      - name: Remove signing keychain
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/fixerupper-release.keychain-db" ]; then security delete-keychain "$RUNNER_TEMP/fixerupper-release.keychain-db"; fi
+          rm -f "$RUNNER_TEMP/fixerupper-signing.p12"
+
+  publish:
+    needs: [macos, windows-package, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: release-*
+          path: dist/release
+          merge-multiple: true
+      - name: Create checksums and verify asset set
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib, os, tomllib, zipfile
+          from pathlib import Path
+          version = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
+          assert version and all(c.isdigit() or c == "." for c in version)
+          root = Path("dist/release")
+          targets = ("universal-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu")
+          names = [f"fixerupper-v{version}-{target}.zip" for target in targets]
+          assert {p.name for p in root.iterdir()} == set(names)
+          for target, name in zip(targets, names):
+              with zipfile.ZipFile(root / name) as z:
+                  assert z.testzip() is None
+                  assert ("bin/fixerupper.exe" if "windows" in target else "bin/fixerupper") in z.namelist()
+          (root / "SHA256SUMS").write_text("".join(f"{hashlib.sha256((root/name).read_bytes()).hexdigest()}  {name}\n" for name in sorted(names)))
+          with open(os.environ["GITHUB_ENV"], "a") as out:
+              out.write(f"RELEASE_TAG=v{version}\n")
+          PY
+      - name: Create draft, verify downloaded bytes, then publish
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          if git ls-remote --exit-code --tags origin "refs/tags/$RELEASE_TAG"; then
+            echo "Release tag already exists" >&2
+            exit 1
+          else
+            status=$?
+            [ "$status" -eq 2 ] || exit "$status"
+          fi
+          gh release create "$RELEASE_TAG" dist/release/* --draft --target "$GITHUB_SHA" --title "fixerupper $RELEASE_TAG" --generate-notes
+          test "$(git ls-remote origin "refs/tags/$RELEASE_TAG" | cut -f1)" = "$GITHUB_SHA"
+          gh release download "$RELEASE_TAG" --dir dist/downloaded
+          diff -qr dist/release dist/downloaded
+          (cd dist/downloaded && sha256sum -c SHA256SUMS)
+          gh release edit "$RELEASE_TAG" --draft=false
