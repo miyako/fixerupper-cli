@@ -151,7 +151,7 @@ jobs:
   macos:
     needs: test
     if: ${{ github.ref == 'refs/heads/main' && (inputs.skip_tests || needs.test.result == 'success') }}
-    runs-on: macos-15
+    runs-on: [self-hosted, fixerupper-mac]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
