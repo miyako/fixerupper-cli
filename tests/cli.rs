@@ -73,6 +73,36 @@ fn button_reviewed_apply_rejects_tampering_and_stale_sources() {
 }
 
 #[test]
+fn button_skips_bare_calls_but_accepts_legacy_prefix_or_matching_command_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Sources");
+    fs::create_dir(&root).unwrap();
+    fs::write(
+        root.join("method.4dm"),
+        "ENABLE BUTTON(<>bareEnable)\nDISABLE BUTTON(*; \"bareDisable\")\n\
+         ENABLE BUTTON:C192($button)\nDISABLE BUTTON:C193(<>button)\n",
+    )
+    .unwrap();
+
+    let value = plan("enable-button", &root);
+    assert_eq!(value["candidates"].as_array().unwrap().len(), 2);
+    assert_eq!(value["skipped"].as_array().unwrap().len(), 2);
+    assert!(value["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|item| item["reason"].as_str().unwrap().contains("project method")));
+    assert_eq!(
+        value["candidates"][0]["replacement"],
+        "OBJECT SET ENABLED($button; True)"
+    );
+    assert_eq!(
+        value["candidates"][1]["replacement"],
+        "OBJECT SET ENABLED(<>button; False)"
+    );
+}
+
+#[test]
 fn rejects_unconfirmed_apply_and_reports_button_ambiguity() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("Sources");
@@ -245,13 +275,13 @@ fn stale_candidate_prevents_all_writes() {
     fs::create_dir(&root).unwrap();
     let a = root.join("a.4dm");
     let b = root.join("b.4dm");
-    fs::write(&a, "ENABLE BUTTON(<>a)\n").unwrap();
-    fs::write(&b, "DISABLE BUTTON(<>b)\n").unwrap();
+    fs::write(&a, "_O_ENABLE BUTTON(<>a)\n").unwrap();
+    fs::write(&b, "_O_DISABLE BUTTON(<>b)\n").unwrap();
     let mut value = plan("enable-button", &root);
     for candidate in value["candidates"].as_array_mut().unwrap() {
         candidate["approved"] = json!(true);
     }
-    fs::write(&b, "DISABLE BUTTON(<>changed)\n").unwrap();
+    fs::write(&b, "_O_DISABLE BUTTON(<>changed)\n").unwrap();
     assert!(!apply(
         "enable-button",
         &root,
@@ -260,7 +290,7 @@ fn stale_candidate_prevents_all_writes() {
     )
     .status
     .success());
-    assert_eq!(fs::read_to_string(a).unwrap(), "ENABLE BUTTON(<>a)\n");
+    assert_eq!(fs::read_to_string(a).unwrap(), "_O_ENABLE BUTTON(<>a)\n");
 }
 
 #[cfg(unix)]

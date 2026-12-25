@@ -36,7 +36,7 @@ pub(crate) fn byte_at(text: &str, at: usize) -> Option<usize> {
 
 fn scan(text: &str, file: &str) -> (Vec<Value>, Vec<Value>) {
     let command = Regex::new(
-        r"(?i)^(?:_O_)?(?P<action>ENABLE|DISABLE)[ \t]+BUTTON(?:[ \t]*:C(?P<number>\d+))?",
+        r"(?i)^(?P<prefix>_O_)?(?P<action>ENABLE|DISABLE)[ \t]+BUTTON(?:[ \t]*:C(?P<number>\d+))?",
     )
     .unwrap();
     let token = Regex::new(r"(?i)^:C(?:192|193)\b").unwrap();
@@ -151,6 +151,11 @@ fn scan(text: &str, file: &str) -> (Vec<Value>, Vec<Value>) {
             .is_some_and(|n| n != if action == "ENABLE" { "192" } else { "193" })
         {
             (Some("command name and numeric identifier disagree"), None)
+        } else if number.is_none() && found.name("prefix").is_none() {
+            (
+                Some("bare spelling may be a project method; verify command identity"),
+                None,
+            )
         } else if original.contains(['\n', '\r']) {
             (Some("multiline call"), None)
         } else if variable.is_match(argument) {

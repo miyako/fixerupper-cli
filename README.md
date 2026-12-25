@@ -112,12 +112,14 @@ commands bearing `:C271`, and an alternate foreground that
 localized spellings may not be detected. Inspect the results and test the
 original object states and alternating rows in 4D.
 
-The button migration only recognizes English command names with simple
-variable targets or `*; "literal"`; unsupported syntax and recognized
-localized command IDs are reported as skipped. Other localized spellings may
-not be detected. The obsolete commands can affect all instances of a variable,
-while `OBJECT SET ENABLED` acts on the current form: review callers and
-simultaneous windows, and do not approve cases requiring wider scope.
+The button migration only recognizes English command names with an `_O_`
+prefix or a matching `:C192`/`:C193` command ID, and simple variable targets
+or `*; "literal"`. Bare unnumbered spellings are skipped because they may
+resolve to project methods; unsupported syntax, mismatched IDs and recognized
+localized command IDs are also reported as skipped. Other localized spellings
+may not be detected. The obsolete commands can affect all instances of a
+variable, while `OBJECT SET ENABLED` acts on the current form: review callers
+and simultaneous windows, and do not approve cases requiring wider scope.
 
 The scrollable-area migration scans `Forms` and `TableForms` for editor groups
 of at least two unambiguous single-column list boxes on one page. It replaces
