@@ -2,6 +2,17 @@ name: Signed CLI release
 
 on:
   workflow_dispatch:
+    inputs:
+      skip_tests:
+        description: "Skip the test workflow"
+        required: false
+        default: false
+        type: boolean
+      replace_existing_release:
+        description: "Delete and recreate a release with the same tag"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -12,11 +23,12 @@ concurrency:
 
 jobs:
   test:
-    if: github.ref == 'refs/heads/main'
+    if: ${{ !inputs.skip_tests && github.ref == 'refs/heads/main' }}
     uses: ./.github/workflows/ci.yml
 
   windows-unsigned:
     needs: test
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.skip_tests || needs.test.result == 'success') }}
     runs-on: windows-2022
     timeout-minutes: 30
     outputs:
@@ -91,6 +103,7 @@ jobs:
 
   linux:
     needs: test
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.skip_tests || needs.test.result == 'success') }}
     strategy:
       fail-fast: false
       matrix:
@@ -137,6 +150,7 @@ jobs:
 
   macos:
     needs: test
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.skip_tests || needs.test.result == 'success') }}
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -237,10 +251,19 @@ jobs:
               out.write(f"RELEASE_TAG=v{version}\n")
           PY
       - name: Create draft, verify downloaded bytes, then publish
+        env:
+          REPLACE_EXISTING: ${{ inputs.replace_existing_release }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          if [ "$REPLACE_EXISTING" = "true" ]; then
+            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              gh release delete "$RELEASE_TAG" --yes --cleanup-tag
+            elif git ls-remote --exit-code --tags origin "refs/tags/$RELEASE_TAG" >/dev/null; then
+              git push origin ":refs/tags/$RELEASE_TAG"
+            fi
+          fi
           if git ls-remote --exit-code --tags origin "refs/tags/$RELEASE_TAG"; then
             echo "Release tag already exists" >&2
             exit 1
