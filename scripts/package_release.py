@@ -2,23 +2,22 @@
 """Package and check one standalone release executable."""
 
 import argparse
+import io
 import json
 from pathlib import Path
 import subprocess
-import tomllib
-import zipfile
+import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
-TARGETS = ("universal-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu")
+TARGETS = ("linux-x64", "linux-arm64", "macos-universal", "windows-x64")
 NOTICES = ("LICENSE", "THIRD_PARTY_LICENSE", "README.md")
 
 
 def package(binary, target, output):
-    executable = "fixerupper.exe" if "windows" in target else "fixerupper"
+    executable = "fixerupper.exe" if target.startswith("windows-") else "fixerupper"
     output.mkdir(parents=True, exist_ok=True)
-    archive = output / f"fixerupper-v{VERSION}-{target}.zip"
-    contents = [(binary, f"bin/{executable}")] + [(ROOT / name, name) for name in NOTICES]
+    archive = output / f"fixerupper-{target}.tar.xz"
+    contents = [(binary, executable)] + [(ROOT / name, name) for name in NOTICES]
     metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--format-version", "1"], cwd=ROOT))
     lines = []
     for package in sorted(metadata["packages"], key=lambda p: (p["name"], p["version"])):
@@ -33,22 +32,27 @@ def package(binary, target, output):
             license_file = directory / package["license_file"]
             if license_file.is_file() and all(path != license_file for path, _ in contents):
                 contents.append((license_file, f'licenses/{package["name"]}-{package["version"]}/{license_file.name}'))
-    with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as packed:
+    entries = {name for _, name in contents} | {"licenses/DEPENDENCIES.txt"}
+
+    def add(packed, name, data, mode):
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        info.mtime = 0
+        info.mode = mode
+        info.uid = info.gid = 0
+        info.uname = info.gname = ""
+        packed.addfile(info, io.BytesIO(data))
+
+    with tarfile.open(archive, "x:xz") as packed:
         for path, name in contents:
-            info = zipfile.ZipInfo(name, (2020, 1, 1, 0, 0, 0))
-            info.create_system = 3
-            info.external_attr = (0o100755 if name.startswith("bin/") else 0o100644) << 16
-            info.compress_type = zipfile.ZIP_DEFLATED
-            packed.writestr(info, path.read_bytes())
-        info = zipfile.ZipInfo("licenses/DEPENDENCIES.txt", (2020, 1, 1, 0, 0, 0))
-        info.create_system = 3
-        info.external_attr = 0o100644 << 16
-        info.compress_type = zipfile.ZIP_DEFLATED
-        packed.writestr(info, "\n".join(lines) + "\n")
-    with zipfile.ZipFile(archive) as packed:
-        if packed.testzip() is not None or set(packed.namelist()) != {name for _, name in contents} | {"licenses/DEPENDENCIES.txt"}:
+            add(packed, name, path.read_bytes(), 0o755 if name == executable else 0o644)
+        add(packed, "licenses/DEPENDENCIES.txt", ("\n".join(lines) + "\n").encode(), 0o644)
+
+    with tarfile.open(archive, "r:xz") as packed:
+        members = packed.getmembers()
+        if {member.name for member in members} != entries or not all(member.isfile() for member in members):
             raise ValueError(f"invalid archive: {archive}")
-        if packed.read(f"bin/{executable}") != binary.read_bytes():
+        if packed.extractfile(executable).read() != binary.read_bytes():
             raise ValueError(f"executable mismatch: {archive}")
     print(archive)
 

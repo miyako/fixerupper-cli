@@ -20,6 +20,16 @@ jobs:
       - run: rustup toolchain install 1.91.0 --profile minimal
       - run: cargo +1.91.0 test --locked --all-targets
       - run: cargo +1.91.0 build --locked --release
+      - name: Build and run Linux arm64 executable
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user
+          rustup target add --toolchain 1.91.0 aarch64-unknown-linux-gnu
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc cargo +1.91.0 build --locked --release --target aarch64-unknown-linux-gnu
+          file target/aarch64-unknown-linux-gnu/release/fixerupper | grep -q 'ARM aarch64'
+          qemu-aarch64 -L /usr/aarch64-linux-gnu target/aarch64-unknown-linux-gnu/release/fixerupper --version
       - name: Build and verify universal macOS executable
         if: matrix.os == 'macos-15'
         run: |

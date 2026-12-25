@@ -81,16 +81,24 @@ jobs:
           if ($signature.SignerCertificate.Subject -cne $file.signature.subject) { throw 'Authenticode signer does not match signing evidence' }
           & $binary --version
           if ($LASTEXITCODE -ne 0) { throw 'Signed executable failed' }
-          python scripts/package_release.py --binary $binary --target x86_64-pc-windows-msvc --output dist/release
+          python scripts/package_release.py --binary $binary --target windows-x64 --output dist/release
           if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: release-windows
-          path: dist/release/*.zip
+          path: dist/release/*.tar.xz
           if-no-files-found: error
 
   linux:
     needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-unknown-linux-gnu
+          - arch: arm64
+            target: aarch64-unknown-linux-gnu
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -98,13 +106,33 @@ jobs:
         with:
           python-version: '3.12'
       - run: rustup toolchain install 1.91.0 --profile minimal
-      - run: cargo +1.91.0 build --locked --release
-      - run: target/release/fixerupper --version
-      - run: python scripts/package_release.py --binary target/release/fixerupper --target x86_64-unknown-linux-gnu --output dist/release
+      - run: rustup target add --toolchain 1.91.0 ${{ matrix.target }}
+      - name: Install arm64 cross linker
+        if: matrix.arch == 'arm64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user
+      - name: Build
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: cargo +1.91.0 build --locked --release --target ${{ matrix.target }}
+      - name: Verify architecture and run executable
+        run: |
+          set -euo pipefail
+          binary="target/${{ matrix.target }}/release/fixerupper"
+          file "$binary"
+          if [ "${{ matrix.arch }}" = arm64 ]; then
+            file "$binary" | grep -q 'ARM aarch64'
+            qemu-aarch64 -L /usr/aarch64-linux-gnu "$binary" --version
+          else
+            file "$binary" | grep -q 'x86-64'
+            "$binary" --version
+          fi
+      - run: python scripts/package_release.py --binary target/${{ matrix.target }}/release/fixerupper --target linux-${{ matrix.arch }} --output dist/release
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: release-linux
-          path: dist/release/*.zip
+          name: release-linux-${{ matrix.arch }}
+          path: dist/release/*.tar.xz
           if-no-files-found: error
 
   macos:
@@ -154,13 +182,13 @@ jobs:
           ditto -c -k --keepParent dist/work/fixerupper dist/work/notary-submission.zip
           xcrun notarytool submit dist/work/notary-submission.zip --apple-id "$NOTARYTOOL_APPLE_ID" --team-id "$NOTARYTOOL_TEAM_ID" --password "$NOTARYTOOL_PASSWORD" --wait --timeout 20m --output-format json > dist/work/notary-receipt.json
           python -c 'import json; r=json.load(open("dist/work/notary-receipt.json")); assert r["status"] == "Accepted", r'
-          python scripts/package_release.py --binary dist/work/fixerupper --target universal-apple-darwin --output dist/release
-          python -c 'import glob,zipfile; z=zipfile.ZipFile(glob.glob("dist/release/*.zip")[0]); open("dist/work/extracted","wb").write(z.read("bin/fixerupper"))'
+          python scripts/package_release.py --binary dist/work/fixerupper --target macos-universal --output dist/release
+          python -c 'import glob,tarfile; t=tarfile.open(glob.glob("dist/release/*.tar.xz")[0]); open("dist/work/extracted","wb").write(t.extractfile("fixerupper").read())'
           codesign --verify --strict --all-architectures --verbose=2 dist/work/extracted
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: release-macos
-          path: dist/release/*.zip
+          path: dist/release/*.tar.xz
           if-no-files-found: error
       - name: Remove signing keychain
         if: always()
@@ -191,18 +219,19 @@ jobs:
         run: |
           set -euo pipefail
           python - <<'PY'
-          import hashlib, os, tomllib, zipfile
+          import hashlib, os, tarfile, tomllib
           from pathlib import Path
           version = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
           assert version and all(c.isdigit() or c == "." for c in version)
           root = Path("dist/release")
-          targets = ("universal-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu")
-          names = [f"fixerupper-v{version}-{target}.zip" for target in targets]
+          targets = ("macos-universal", "windows-x64", "linux-x64", "linux-arm64")
+          names = [f"fixerupper-{target}.tar.xz" for target in targets]
           assert {p.name for p in root.iterdir()} == set(names)
           for target, name in zip(targets, names):
-              with zipfile.ZipFile(root / name) as z:
-                  assert z.testzip() is None
-                  assert ("bin/fixerupper.exe" if "windows" in target else "bin/fixerupper") in z.namelist()
+              with tarfile.open(root / name, "r:xz") as packed:
+                  members = {member.name: member for member in packed.getmembers()}
+                  assert all(member.isfile() for member in members.values())
+                  assert ("fixerupper.exe" if "windows" in target else "fixerupper") in members
           (root / "SHA256SUMS").write_text("".join(f"{hashlib.sha256((root/name).read_bytes()).hexdigest()}  {name}\n" for name in sorted(names)))
           with open(os.environ["GITHUB_ENV"], "a") as out:
               out.write(f"RELEASE_TAG=v{version}\n")

@@ -13,19 +13,18 @@ Verify the archive before extracting; for example on macOS:
 
 ```sh
 shasum -a 256 -c SHA256SUMS --ignore-missing
-unzip fixerupper-vVERSION-universal-apple-darwin.zip
-./bin/fixerupper --version
+tar -xJf fixerupper-macos-universal.tar.xz
+./fixerupper --version
 ```
 
 Match the filename in `SHA256SUMS` to the archive and require a successful
 verification. On Linux use `sha256sum -c --ignore-missing SHA256SUMS`; on
 Windows compare `Get-FileHash <archive> -Algorithm SHA256` with the matching
-line in `SHA256SUMS`. Archives contain the standalone executable under `bin/`
+line in `SHA256SUMS`. Archives contain the standalone executable at the root
 and do not require a separate Python installation. The published asset names
-are `fixerupper-vVERSION-universal-apple-darwin.zip`,
-`fixerupper-vVERSION-x86_64-pc-windows-msvc.zip`, and
-`fixerupper-vVERSION-x86_64-unknown-linux-gnu.zip`. Replace `VERSION` with the release
-version. No release is implied by the presence of this workflow.
+are `fixerupper-macos-universal.tar.xz`, `fixerupper-windows-x64.tar.xz`,
+`fixerupper-linux-x64.tar.xz`, and `fixerupper-linux-arm64.tar.xz`. No release
+is implied by the presence of this workflow.
 
 ## Plan, review, apply
 
